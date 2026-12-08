@@ -1240,7 +1240,10 @@ function accountCard(account) {
 
   const token = tokenState(account);
   meta.appendChild(cardLine('Token', token.text, tokenValueClass(token.tone)));
-  meta.appendChild(cardLineControl('签到时间', checkinHourPicker(account)));
+  // 签到控件含小时下拉 + ±偏移输入，比普通信息行宽：独占整行，避免在双列网格里溢出压住相邻列
+  const scheduleLine = cardLineControl('签到时间', checkinHourPicker(account));
+  scheduleLine.classList.add('acc-line-schedule');
+  meta.appendChild(scheduleLine);
 
   const latest = latestRunFor(account.id);
   meta.appendChild(cardLine('上次签到', latest && latest.startedAt ? fmtDayTime(latest.startedAt) : '—'));
@@ -1418,7 +1421,9 @@ function accountDetail(account) {
     tiles.appendChild(detailTile('签到状态', statusBadge(account), statusSub));
 
     // 3) 签到计划（北京时间整点下拉，与折叠行同源同交互）
-    tiles.appendChild(detailTile('签到计划', checkinHourPicker(account), null));
+    const planTile = detailTile('签到计划', checkinHourPicker(account), null);
+    planTile.classList.add('tile-schedule');
+    tiles.appendChild(planTile);
 
     // 4) Token 有效期（主值 = 时效，副值 = 续期能力）
     const token = tokenState(account);

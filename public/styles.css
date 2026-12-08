@@ -526,7 +526,14 @@ select:disabled { opacity: .45; cursor: not-allowed; }
 /* 签到计划：小时下拉 + ±随机偏移（分钟）
    input 不继承 select 的全局边框/背景/配色规则，所以这里显式对齐 .acc-hour-select：
    同样的高度、字号、边框、底色、文字色、hover / focus / disabled 反馈。 */
-.acc-schedule { display: inline-flex; align-items: center; gap: 4px; max-width: 100%; }
+.acc-schedule {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  max-width: 100%;
+  min-width: 0;
+  flex-wrap: wrap; /* 容器过窄时换行，绝不溢出压住相邻元素 */
+}
 .acc-offset-input {
   height: 22px;
   width: 46px;
@@ -1026,9 +1033,11 @@ select:disabled { opacity: .45; cursor: not-allowed; }
   min-width: 0;
 }
 
+/* 2×2 磁贴：签到计划含小时下拉 + ±偏移两个控件，需要比其余磁贴更宽，
+   单行四列会把控件挤出去压住「总剩余积分」，故改为两列两行。 */
 .detail-tiles {
   display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 8px;
 }
 
@@ -1078,8 +1087,13 @@ select:disabled { opacity: .45; cursor: not-allowed; }
 
 /* 磁贴里的签到计划：小时下拉弹性占满，偏移输入保持固定宽度，两者同一视觉线 */
 .tile-v .acc-schedule { width: 100%; }
-.tile-v .acc-hour-select { flex: 1 1 auto; width: auto; max-width: none; height: 26px; }
-.tile-v .acc-offset-input { height: 26px; width: 52px; }
+.tile-v .acc-hour-select { flex: 1 1 auto; width: auto; min-width: 0; max-width: none; height: 26px; }
+.tile-v .acc-offset-input { height: 26px; width: 52px; flex: 0 0 auto; }
+
+/* 卡片视图：签到时间行独占整行，给 ±偏移控件留足宽度，不侵入相邻列 */
+.acc-meta .acc-line-schedule { grid-column: 1 / -1; }
+.acc-line-schedule .acc-schedule { flex-wrap: nowrap; }
+.acc-line-schedule .acc-hour-select { flex: 0 0 auto; min-width: 84px; }
 
 .tile-sub {
   font-size: 11px;
