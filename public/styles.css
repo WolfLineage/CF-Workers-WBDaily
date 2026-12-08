@@ -16,9 +16,11 @@
 :root {
   color-scheme: dark;
 
-  --font: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC",
-          "HarmonyOS Sans SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
-  --mono: ui-monospace, SFMono-Regular, "SF Mono", "JetBrains Mono", Menlo, Consolas, monospace;
+  /* 全站统一 Apple 字体：-apple-system 在 Apple 平台解析为 SF Pro，
+     其余平台回退到系统无衬线；--mono 与 --font 同栈，避免数字/代码再切字体。 */
+  --font: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Helvetica Neue",
+          "PingFang SC", sans-serif;
+  --mono: var(--font);
 
   --r-sm: 6px;
   --r-md: 8px;
@@ -521,19 +523,35 @@ select:disabled { opacity: .45; cursor: not-allowed; }
 }
 .acc-hour-select:hover:not(:disabled) { border-color: var(--border-strong); color: var(--text); }
 
-/* 签到计划：小时下拉 + ±随机偏移（分钟） */
-.acc-schedule { display: inline-flex; align-items: center; gap: 3px; max-width: 100%; }
+/* 签到计划：小时下拉 + ±随机偏移（分钟）
+   input 不继承 select 的全局边框/背景/配色规则，所以这里显式对齐 .acc-hour-select：
+   同样的高度、字号、边框、底色、文字色、hover / focus / disabled 反馈。 */
+.acc-schedule { display: inline-flex; align-items: center; gap: 4px; max-width: 100%; }
 .acc-offset-input {
-  width: 52px;
-  padding: 0 3px 0 5px;
-  text-align: right;
+  height: 22px;
+  width: 46px;
+  flex: 0 0 auto;
+  padding: 0 4px;
+  font-family: var(--font);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-2);
+  background-color: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  text-align: center;
+  outline: 0;
   -moz-appearance: textfield;
   appearance: textfield;
+  transition: border-color var(--dur), color var(--dur);
 }
+.acc-offset-input:hover:not(:disabled) { border-color: var(--border-strong); color: var(--text); }
+.acc-offset-input:focus-visible { outline: 2px solid var(--primary); outline-offset: 1px; }
+.acc-offset-input:disabled { opacity: .45; cursor: not-allowed; }
 .acc-offset-input::-webkit-inner-spin-button,
 .acc-offset-input::-webkit-outer-spin-button { -webkit-appearance: none; margin: 0; }
-.acc-schedule-sep { color: var(--muted); font-size: 11px; }
-.acc-schedule-unit { color: var(--muted); font-size: 10px; }
+.acc-schedule-sep { color: var(--muted); font-size: 11px; line-height: 1; }
+.acc-schedule-unit { color: var(--muted); font-size: 10px; line-height: 1; }
 
 /* ---- 表单排版 ---- */
 .stack { display: flex; flex-direction: column; gap: 12px; }
@@ -1058,8 +1076,10 @@ select:disabled { opacity: .45; cursor: not-allowed; }
 .tile-v.warn-t { color: var(--warn); }
 .tile-v.bad { color: var(--danger); }
 
-/* 磁贴里的签到时间下拉：占满磁贴宽度，和主值同一视觉线 */
-.tile-v .acc-hour-select { width: 100%; max-width: none; height: 26px; }
+/* 磁贴里的签到计划：小时下拉弹性占满，偏移输入保持固定宽度，两者同一视觉线 */
+.tile-v .acc-schedule { width: 100%; }
+.tile-v .acc-hour-select { flex: 1 1 auto; width: auto; max-width: none; height: 26px; }
+.tile-v .acc-offset-input { height: 26px; width: 52px; }
 
 .tile-sub {
   font-size: 11px;
@@ -1891,6 +1911,8 @@ html[data-theme="light"] .bar-track { background: rgba(15, 21, 25, .10); }
   .t-body .t-row > *:nth-child(5) { display: none; }
   .t-body .t-row { grid-template-areas: "acc acc acc acc acc act" "status hour money . . act"; }
   .acc-hour-select { min-width: 70px; max-width: 84px; height: 30px; font-size: 11.5px; }
+  .acc-offset-input { width: 48px; height: 30px; font-size: 11.5px; }
+  .acc-schedule-sep { font-size: 11.5px; }
   .detail { padding: 12px; }
 
   /* 窄屏明细：进度卡单列；底栏 UID 芯片独占一行，按钮等宽铺满 */
@@ -1946,6 +1968,10 @@ html[data-theme="light"] .bar-track { background: rgba(15, 21, 25, .10); }
   .money { font-size: 12px; }
   .money small { display: none; }
   .acc-hour-select { min-width: 78px; max-width: 78px; padding: 0 14px 0 4px; font-size: 10.5px; }
+  .acc-offset-input { width: 44px; height: 28px; padding: 0 2px; font-size: 10.5px; }
+  .acc-schedule { gap: 3px; }
+  .acc-schedule-sep { font-size: 10.5px; }
+  .acc-schedule-unit { font-size: 9.5px; }
   .acc-cell .nm { font-size: 13px; }
 
   .acc-card-foot .btn { font-size: 11.5px; }

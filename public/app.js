@@ -524,7 +524,7 @@ function checkinHourPicker(account) {
     void saveAccountHour(account, next);
   });
 
-  const offsetInput = el('input', 'acc-hour-select acc-offset-input');
+  const offsetInput = el('input', 'acc-offset-input');
   offsetInput.type = 'number';
   offsetInput.min = '0';
   offsetInput.max = '720';
