@@ -1,5 +1,5 @@
 // test/cron-schedule.test.mjs
-// 覆盖 scheduled() 的调度语义（这是「每 15 分钟轮询 + 按小时归属」的对外行为）：
+// 覆盖 scheduled() 的调度语义（偏移为 0 时的对外行为：每分钟轮询 + 按整点归属）：
 //   1. 非签到小时：只读 settings，零 KV 写、零上游请求；
 //   2. 签到小时首次触发：跑一轮签到，成功结果写入 checkin:day；
 //   3. 同一小时后 3 轮：读到达标即短路，零写零请求；
@@ -39,7 +39,7 @@ async function runCron(kv, scheduledTime, fetchImpl) {
   const original = globalThis.fetch;
   globalThis.fetch = fetchImpl;
   try {
-    await worker.scheduled({ cron: '*/15 * * * *', scheduledTime }, { WB_KV: kv });
+    await worker.scheduled({ cron: '* * * * *', scheduledTime }, { WB_KV: kv });
   } finally {
     globalThis.fetch = original;
   }

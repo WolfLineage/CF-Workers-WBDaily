@@ -12,6 +12,7 @@ import {
   accountsDueAt,
   beijingParts,
   isDayComplete,
+  minuteText,
   pendingAccountIds,
 } from './schedule.js';
 import { recordProgress } from './progress.js';
@@ -115,13 +116,16 @@ export default {
   },
 
   /**
-   * Cron 入口：每 15 分钟轮询一次，按**每个账号自己的签到小时**挑出这一轮该跑的账号。
+   * Cron 入口：每分钟轮询一次，按**每个账号自己的签到小时 + 随机偏移**挑出这一轮该跑的账号。
    *
    * 没有全局签到时间：账号 A 可以设 08:00、账号 B 设 09:00，避免同一分钟集中打上游。
-   * 为什么用轮询而不是「每个账号一条精确 cron」：Cloudflare cron 不保证准点，
-   * 单点触发一旦错过就整天不签。改成每小时 4 次轮询后，某个账号的目标小时内
-   * :00/:15/:30/:45 都算窗口，第一次成功即写 KV 标记，后面 3 轮零写短路；
-   * 第一次失败则后 3 轮自动成为重试机会。
+   * 偏移大于 0 时，schedule.js 会用「日期 + 账号 id + 基准小时 + 偏移」算出当天
+   * 确定的随机目标分钟（基准 ± offset，且不早于当天 00:00），只有走进
+   * [目标分钟, 目标分钟+60) 才算到点。之所以每分钟轮询：Cloudflare cron 触发时刻
+   * 由平台静态表达式决定，Worker 改不了；要做到「12:36 / 11:05」这种分钟级随机，
+   * 只能高频触发 + 内部按分钟过滤。
+   *
+   * 第一次成功即写 KV 标记，后续轮次零写短路；第一次失败则窗口内后续轮次自动重试。
    *
    * 写入预算：绝大多数触发只读 1 次 accounts 就返回（零写、零上游）；
    * 到点且已完成时读 2 次返回；真正跑一次 run 才产生 run 的 4+N 次写 + 1 次进度写。
@@ -141,7 +145,7 @@ export default {
       const scheduledTime = controller && Number.isFinite(controller.scheduledTime)
         ? controller.scheduledTime
         : ctx.now();
-      const { date, hour } = beijingParts(scheduledTime);
+      const { date, hour, minuteOfDay } = beijingParts(scheduledTime);
 
       const accounts = await ctx.kv.getAccounts();
       // 只有「已启用 + 自己的签到小时 == 当前北京小时」的账号才进这一轮
@@ -153,6 +157,7 @@ export default {
         scheduledTime: isoNow(scheduledTime),
         beijingDate: date,
         beijingHour: hour,
+        beijingMinute: minuteText(minuteOfDay),
         totalAccounts: accounts.length,
         dueAccounts: due.length,
       });

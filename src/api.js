@@ -30,7 +30,7 @@ import { svcAccountCredits } from './credits.js';
 import { buildCockpitExport, mergeImportedAccounts, normalizeImportPayload } from './account-io.js';
 import { withFreshToken } from './upstream-token.js';
 import { recordProgress } from './progress.js';
-import { parseCheckinHour, pickNextCheckinHour } from './schedule.js';
+import { MAX_CHECKIN_OFFSET, parseCheckinHour, parseCheckinOffset, pickNextCheckinHour } from './schedule.js';
 // 账号出参脱敏：抽到 account-view.js，api.js 与 oauth.js 共用（避免两者循环依赖）
 import { maskAccount } from './account-view.js';
 // OAuth 授权登录（服务端代理上游 3 个 /v2/plugin 接口）
@@ -208,6 +208,14 @@ export async function svcCreateAccount(ctx, input) {
       throw new AppError('BAD_REQUEST', 'checkinHour 必须是 0~23 的整数（北京时间整点）');
     }
   }
+  // 随机偏移：显式传了就必须合法；没传则默认 0（整点执行，兼容旧行为）
+  let checkinOffset = 0;
+  if (src.checkinOffset !== undefined && src.checkinOffset !== null && src.checkinOffset !== '') {
+    checkinOffset = parseCheckinOffset(src.checkinOffset);
+    if (checkinOffset === null) {
+      throw new AppError('BAD_REQUEST', `checkinOffset 必须是 0~${MAX_CHECKIN_OFFSET} 的整数（分钟，随机范围）`);
+    }
+  }
   const accounts = await ctx.kv.getAccounts();
   if (accounts.length >= MAX_ACCOUNTS) {
     throw new AppError('CONFLICT', `最多 ${MAX_ACCOUNTS} 个账号`);
@@ -221,6 +229,7 @@ export async function svcCreateAccount(ctx, input) {
     enabled: src.enabled === undefined ? true : src.enabled === true,
     remark,
     checkinHour: pickNextCheckinHour(accounts, checkinHour),
+    checkinOffset,
     createdAt: nowIso,
     updatedAt: nowIso,
   };
@@ -293,6 +302,14 @@ export async function svcUpdateAccount(ctx, id, input) {
       throw new AppError('BAD_REQUEST', 'checkinHour 必须是 0~23 的整数（北京时间整点）');
     }
     next.checkinHour = hour;
+  }
+  // 随机偏移（分钟，0~720）：传了才改，非法直接 400，避免静默回落造成"改了没生效"
+  if (src.checkinOffset !== undefined && src.checkinOffset !== null && src.checkinOffset !== '') {
+    const offset = parseCheckinOffset(src.checkinOffset);
+    if (offset === null) {
+      throw new AppError('BAD_REQUEST', `checkinOffset 必须是 0~${MAX_CHECKIN_OFFSET} 的整数（分钟，随机范围）`);
+    }
+    next.checkinOffset = offset;
   }
   next.updatedAt = isoNow(ctx.now());
 
@@ -367,7 +384,7 @@ export async function svcClearLogs(ctx) {
 
 /**
  * 设置视图。目前只有日志保留条数：
- * - 签到时间是**每账号**属性（`accounts[].checkinHour`，北京时间整点）；
+ * - 签到时间是**每账号**属性（`accounts[].checkinHour` 北京时间整点 + `checkinOffset` 随机偏移分钟）；
  * - cron 轮询间隔是部署常量（见 wrangler.toml），不随设置变化。
  * @param {object} ctx
  * @returns {Promise<{retentionRuns:number}>}
@@ -795,7 +812,7 @@ async function evictExcessLogs(ctx, retentionRuns) {
 
 /**
  * PUT /api/settings（auth）：目前只有日志保留条数。
- * 签到时间是**每账号**属性，走 PUT /api/accounts/:id 的 checkinHour 字段。
+ * 签到时间是**每账号**属性，走 PUT /api/accounts/:id 的 checkinHour / checkinOffset 字段。
  * @param {{ctx:object, body:object}} params
  * @returns {Promise<Response>}
  */

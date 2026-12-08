@@ -1,19 +1,24 @@
 // src/schedule.js
-// 签到调度：把「每个账号各自的签到小时」翻译成「这一轮 cron 该跑哪些账号」。
+// 签到调度：把「每个账号各自的签到小时 + 随机偏移」翻译成「这一轮 cron 该跑哪些账号」。
 //
 // 设计要点：
 //   1. **按账号独立设置**，没有全局签到时间。10 个账号可以分别落在 8、9、10… 点，
 //      避免同一分钟集中打上游（扎堆既像脚本，也容易触发风控）。
 //   2. Cloudflare Cron 只有到分钟的表达力，但触发并不保证准点（边缘调度 + 冷启动
 //      可能带来分钟级延迟），单点触发一旦错过就整天不签。所以 wrangler.toml 固定
-//      `*/15 * * * *` 高频轮询，再按「小时」判断归属：
-//        - 目标小时内的 4 次触发（:00 :15 :30 :45）都算这个窗口；
-//        - 第一次成功就把结果写进 KV，后面 3 次直接跳过（零写）；
-//        - 第一次失败则后 3 次自动成为重试机会，天然容错。
-//   3. **时区**：面板填的是北京时间（Asia/Shanghai）整点，存储的也是北京小时数，
+//      `* * * * *` 每分钟轮询，再按「目标分钟」判断归属：
+//        - 目标时刻起的 60 分钟内都算这个窗口（左闭右开，次日 00:00 不误命中）；
+//        - 第一次成功就把结果写进 KV，后面各轮直接跳过（零写）；
+//        - 第一次失败则后续轮次自动成为重试机会，天然容错。
+//   3. **随机偏移**（checkinOffset，单位分钟，0~720）：每天按「日期 + 账号 id +
+//      基准小时 + 偏移」做确定性哈希，生成当天目标时刻 = 基准 ± offset。
+//      例如 12:00 偏移 60 分钟，可能落在 11:05 或 12:36；同一账号同一天结果固定。
+//      目标 clamp 到当天 [00:00, 23:59]，所以设 00:00 不会跑到前一天。
+//      offset = 0（默认）时目标就是整点，完全兼容旧行为。
+//   4. **时区**：面板填的是北京时间（Asia/Shanghai），存储的也是北京时刻，
 //      **不做 UTC 存储**，避免来回换算引入错误。Cron 表达式是 UTC，但因为用的是
-//      「每 15 分钟」这种与时区无关的写法，真正的时区转换只发生在
-//      「UTC 时间戳 -> 北京日期/小时」这一步（beijingParts）。
+//      「每分钟」这种与时区无关的写法，真正的时区转换只发生在
+//      「UTC 时间戳 -> 北京日期/分钟」这一步（beijingParts）。
 //      北京不实行夏令时，所以不需要处理 DST 跳变。
 
 /** 视为「今天这个账号已经不用再签」的结果集合。 */
@@ -34,7 +39,8 @@ const HOUR_SEARCH_START = 8;
  * 这是全项目**唯一**的 UTC -> 北京时间转换点。云端的 `scheduledTime`、`Date.now()`
  * 都是 UTC 毫秒，面板上用户填的是北京整点，两边在这里对齐。
  * @param {number} ms
- * @returns {{date:string, hour:number}} date 形如 `2026-11-14`，hour 为 0~23
+ * @returns {{date:string, hour:number, minute:number, minuteOfDay:number}}
+ *   date 形如 `2026-11-14`，hour 为 0~23，minuteOfDay 为当天 0~1439 分钟
  */
 export function beijingParts(ms) {
   const t = Number.isFinite(ms) ? ms : 0;
@@ -45,6 +51,7 @@ export function beijingParts(ms) {
       month: '2-digit',
       day: '2-digit',
       hour: '2-digit',
+      minute: '2-digit',
       hour12: false,
     }).formatToParts(new Date(t));
     const pick = (type) => (parts.find((item) => item.type === type)?.value || '');
@@ -54,13 +61,20 @@ export function beijingParts(ms) {
     // 'en-CA' 的 hour 在 24 点场景会给出 '24'，归一成 0
     const rawHour = Number(pick('hour'));
     const hour = Number.isFinite(rawHour) ? (rawHour === 24 ? 0 : rawHour) : 0;
-    if (year && month && day) return { date: `${year}-${month}-${day}`, hour };
+    const rawMinute = Number(pick('minute'));
+    const minute = Number.isFinite(rawMinute) ? rawMinute : 0;
+    const minuteOfDay = hour * 60 + minute;
+    if (year && month && day) {
+      return { date: `${year}-${month}-${day}`, hour, minute, minuteOfDay };
+    }
   } catch {
     // Intl 不可用时走 UTC 兜底（不应发生，Workers 运行时带 full ICU）
   }
   const fallback = new Date(t);
   const iso = fallback.toISOString();
-  return { date: iso.slice(0, 10), hour: fallback.getUTCHours() };
+  const hour = fallback.getUTCHours();
+  const minute = fallback.getUTCMinutes();
+  return { date: iso.slice(0, 10), hour, minute, minuteOfDay: hour * 60 + minute };
 }
 
 /**
@@ -84,6 +98,104 @@ export function parseCheckinHour(value) {
 export function normalizeCheckinHour(value) {
   const parsed = parseCheckinHour(value);
   return parsed === null ? DEFAULT_CHECKIN_HOUR : parsed;
+}
+
+/** 随机偏移上限（分钟）：12 小时。0 表示不随机。 */
+export const MAX_CHECKIN_OFFSET = 720;
+
+/** 默认偏移：0，保持旧版「整点执行」行为。 */
+export const DEFAULT_CHECKIN_OFFSET = 0;
+
+/** 到点后的重试窗口（分钟，左闭右开）：目标时刻起 60 分钟内可继续补签。 */
+export const CHECKIN_RETRY_MINUTES = 60;
+
+/** 当天分钟数上限（不含）：23:59 之后即次日。 */
+const MINUTES_PER_DAY = 24 * 60;
+
+/**
+ * 严格解析随机偏移：只接受 0~720 的整数（也接受纯数字字符串）。
+ * @param {*} value
+ * @returns {number|null} 非法返回 null
+ */
+export function parseCheckinOffset(value) {
+  if (value === undefined || value === null || value === '') return null;
+  const n = typeof value === 'string' ? Number(value) : value;
+  if (!Number.isFinite(n) || !Number.isInteger(n)) return null;
+  if (n < 0 || n > MAX_CHECKIN_OFFSET) return null;
+  return n;
+}
+
+/**
+ * 读取账号的随机偏移，非法/缺失时回落到 0（不随机）。
+ * @param {*} value
+ * @returns {number}
+ */
+export function normalizeCheckinOffset(value) {
+  const parsed = parseCheckinOffset(value);
+  return parsed === null ? DEFAULT_CHECKIN_OFFSET : parsed;
+}
+
+/**
+ * FNV-1a 32 位哈希：为「日期 + 账号」生成稳定的随机源。
+ * 不依赖 Math.random，保证同一账号同一天在任何边缘节点、任何轮询轮次都得到同一结果。
+ * @param {string} text
+ * @returns {number} 0 ~ 4294967295
+ */
+function hashSeed(text) {
+  let hash = 2166136261;
+  for (let i = 0; i < text.length; i += 1) {
+    hash ^= text.charCodeAt(i);
+    hash = Math.imul(hash, 16777619);
+  }
+  return hash >>> 0;
+}
+
+/**
+ * 计算某账号某天在本轮调度中的目标窗口。
+ *
+ * 目标分钟 = clamp(基准小时*60 + delta, 0, 1439)，其中
+ * delta = hash(日期|账号id|基准小时|偏移) % (2*offset+1) - offset。
+ * 因此 delta 均匀落在 [-offset, +offset]，且同一天完全确定。
+ * 窗口为 [target, target + 60)，截断到当天 23:59，不跨日。
+ *
+ * @param {object} account
+ * @param {string} date 北京时间日期 `YYYY-MM-DD`
+ * @returns {{target:number, end:number, base:number, offset:number}}
+ */
+export function checkinTargetWindow(account, date) {
+  const base = normalizeCheckinHour(account && account.checkinHour) * 60;
+  const offset = normalizeCheckinOffset(account && account.checkinOffset);
+  let target = base;
+  if (offset > 0) {
+    const id = account && typeof account.id === 'string' ? account.id : '';
+    const seed = `${date}|${id}|${base}|${offset}`;
+    const delta = (hashSeed(seed) % (offset * 2 + 1)) - offset;
+    target = Math.max(0, Math.min(MINUTES_PER_DAY - 1, base + delta));
+  }
+  const end = Math.min(MINUTES_PER_DAY, target + CHECKIN_RETRY_MINUTES);
+  return { target, end, base, offset };
+}
+
+/**
+ * 只取目标分钟（便于展示与测试）。
+ * @param {object} account
+ * @param {string} date
+ * @returns {number}
+ */
+export function checkinTargetMinute(account, date) {
+  return checkinTargetWindow(account, date).target;
+}
+
+/**
+ * 当天分钟数 -> HH:MM 文本。
+ * @param {number} minute
+ * @returns {string}
+ */
+export function minuteText(minute) {
+  const m = Number.isFinite(minute)
+    ? Math.max(0, Math.min(MINUTES_PER_DAY - 1, Math.floor(minute)))
+    : 0;
+  return `${String(Math.floor(m / 60)).padStart(2, '0')}:${String(m % 60).padStart(2, '0')}`;
 }
 
 /**
@@ -112,18 +224,23 @@ export function pickNextCheckinHour(accounts, preferred) {
 }
 
 /**
- * 这一轮该处理哪些账号：已启用 + 签到小时等于当前北京小时。
+ * 这一轮该处理哪些账号：已启用 + 当前北京分钟落在该账号的目标窗口内。
+ *
+ * 窗口由 checkinTargetWindow 根据签到小时与随机偏移算出：
+ * 偏移为 0 时等价于旧版「当前小时 == 签到小时」；偏移大于 0 时，
+ * 只有走到当天随机目标时刻（及其后 60 分钟重试窗口）才算到点。
  * @param {object[]} accounts
  * @param {number} ms
  * @returns {object[]}
  */
 export function accountsDueAt(accounts, ms) {
-  const { hour } = beijingParts(ms);
+  const { date, minuteOfDay } = beijingParts(ms);
   return (Array.isArray(accounts) ? accounts : []).filter((account) => {
     if (!account || typeof account !== 'object') return false;
     if (account.enabled !== true) return false;
     if (typeof account.id !== 'string' || !account.id) return false;
-    return normalizeCheckinHour(account.checkinHour) === hour;
+    const { target, end } = checkinTargetWindow(account, date);
+    return minuteOfDay >= target && minuteOfDay < end;
   });
 }
 

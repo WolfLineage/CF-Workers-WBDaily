@@ -521,6 +521,20 @@ select:disabled { opacity: .45; cursor: not-allowed; }
 }
 .acc-hour-select:hover:not(:disabled) { border-color: var(--border-strong); color: var(--text); }
 
+/* 签到计划：小时下拉 + ±随机偏移（分钟） */
+.acc-schedule { display: inline-flex; align-items: center; gap: 3px; max-width: 100%; }
+.acc-offset-input {
+  width: 52px;
+  padding: 0 3px 0 5px;
+  text-align: right;
+  -moz-appearance: textfield;
+  appearance: textfield;
+}
+.acc-offset-input::-webkit-inner-spin-button,
+.acc-offset-input::-webkit-outer-spin-button { -webkit-appearance: none; margin: 0; }
+.acc-schedule-sep { color: var(--muted); font-size: 11px; }
+.acc-schedule-unit { color: var(--muted); font-size: 10px; }
+
 /* ---- 表单排版 ---- */
 .stack { display: flex; flex-direction: column; gap: 12px; }
 .stack-tight { display: flex; flex-direction: column; gap: 6px; }

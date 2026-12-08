@@ -517,6 +517,7 @@ export async function saveOAuthAccount(ctx, payload) {
     enabled: true,
     remark: OAUTH_REMARK,
     checkinHour: pickNextCheckinHour(list, null),
+    checkinOffset: 0,
     createdAt: nowIso,
     updatedAt: nowIso,
   };

@@ -489,16 +489,21 @@ function cardLineControl(label, control) {
 }
 
 /**
- * 卡片「签到时间」下拉（北京时间整点，每账号独立）。
+ * 卡片「签到时间」控件：北京时间整点下拉 + 随机偏移分钟输入（每账号独立）。
  *
  * 不用打开编辑弹窗才能改：签到时间是高频调整项，且用户需要一眼看出「我的账号是不是都堆在同一小时」。
- * 改动即时 PUT /api/accounts/:id，无需重新部署；title 里同时给出对应的 UTC 时刻，避免用户自己换算。
+ * 偏移为 0 表示整点准时执行；大于 0 时，当天在「整点 ± 偏移」范围内随机挑一个分钟执行
+ * （例如 12:00 偏移 60 → 11:05 或 12:36），且不会早于当天 00:00。
+ * 改动即时 PUT /api/accounts/:id，无需重新部署；title 里同时给出对应的 UTC 时刻。
  * 卡片视图与列表视图共用 `.acc-hour-select` 类名 —— 焦点守卫靠它一次覆盖两个视图。
  * @param {object} account
  * @returns {HTMLElement}
  */
 function checkinHourPicker(account) {
   const hour = Number.isInteger(account.checkinHour) ? account.checkinHour : 8;
+  const offset = Number.isInteger(account.checkinOffset) ? account.checkinOffset : 0;
+  const wrap = el('div', 'acc-schedule');
+
   const select = el('select', 'acc-hour-select');
   select.setAttribute('aria-label', `账号 ${account.name} 的签到时间（北京时间）`);
   for (let h = 0; h < 24; h += 1) {
@@ -518,7 +523,34 @@ function checkinHourPicker(account) {
     }
     void saveAccountHour(account, next);
   });
-  return select;
+
+  const offsetInput = el('input', 'acc-hour-select acc-offset-input');
+  offsetInput.type = 'number';
+  offsetInput.min = '0';
+  offsetInput.max = '720';
+  offsetInput.step = '1';
+  offsetInput.value = String(offset);
+  offsetInput.disabled = state.busy.hour === account.id;
+  offsetInput.setAttribute('aria-label', `账号 ${account.name} 的签到随机偏移（分钟）`);
+  offsetInput.title = offset === 0
+    ? '随机偏移（分钟）：0 表示整点准时执行；填 60 表示在整点前后 1 小时内随机'
+    : `随机偏移 ${offset} 分钟：当天 ${fmtHour(hour)} 前后 ${offset} 分钟内随机，且不早于 00:00`;
+  offsetInput.addEventListener('change', () => {
+    const next = Number(offsetInput.value);
+    if (!Number.isInteger(next) || next < 0 || next > 720) {
+      offsetInput.value = String(offset);
+      toast('随机偏移需为 0~720 的整数分钟', 'bad');
+      return;
+    }
+    if (next === offset) return;
+    void saveAccountOffset(account, next);
+  });
+
+  wrap.appendChild(select);
+  wrap.appendChild(el('span', 'acc-schedule-sep', '±'));
+  wrap.appendChild(offsetInput);
+  wrap.appendChild(el('span', 'acc-schedule-unit', '分'));
+  return wrap;
 }
 
 /**
@@ -544,6 +576,31 @@ async function saveAccountHour(account, hour) {
     // 失败必须强制重绘：此时下拉多半还持有焦点，焦点守卫会拦下普通重绘，
     // 结果就是「服务端没改、界面还显示改后的值」+ 已删账号残留。成功路径不需要强制，
     // 保留焦点更顺手（值本来就等于服务端值）。
+    await refreshAccounts({ force: failed });
+  }
+}
+
+/**
+ * 保存单个账号的随机偏移（分钟）。与签到共用 state.busy.hour，避免两者并发写。
+ * @param {object} account
+ * @param {number} offset 0~720
+ */
+async function saveAccountOffset(account, offset) {
+  state.busy.hour = account.id;
+  let failed = false;
+  try {
+    await api(`/api/accounts/${encodeURIComponent(account.id)}`, { method: 'PUT', body: { checkinOffset: offset } });
+    toast(offset === 0
+      ? `「${account.name}」恢复整点准时签到`
+      : `「${account.name}」随机偏移 ${offset} 分钟已保存`, 'ok');
+  } catch (err) {
+    failed = true;
+    if (!(err instanceof ApiError) || err.status !== 401) {
+      setError(err.code || 'INTERNAL', err.message || '保存随机偏移失败');
+      toast('保存失败', 'bad');
+    }
+  } finally {
+    state.busy.hour = null;
     await refreshAccounts({ force: failed });
   }
 }
@@ -794,14 +851,11 @@ function beijingMinuteOfDay(date = new Date()) {
  * 「不早于当前小时的最小候选」，只有当前小时之后一个候选都没有时，才回到全局最小值并标明天。
  * （例：[2, 9] @03:00 -> 09:00 今天；[2, 9] @10:00 -> 02:00 明天；[2, 9] @02:41 -> 02:00 今天。）
  *
- * 比较口径是**小时**，不是分钟——这是刻意对齐调度器语义的结果：
- *   - wrangler.toml 的 cron 是 `0,15,30,45 * * * *`（每 15 分钟一轮），即每小时触发 4 次，
- *     目标小时内的 :00 / :15 / :30 / :45 四轮都属于同一个签到窗口；
- *   - src/schedule.js 的 accountsDueAt() 也只比对「北京小时相等」，
- *     窗口内失败还会由后几轮自动重试。
- * 所以此刻 02:41、目标小时 2 时，下一次动作就是**今天 02:45 那轮**，不该标「明天」；
- * 反过来写成「目标分钟数 <= 当前分钟数 -> 明天」会在窗口中途提前跳到明天，
- * 写成无条件加「明天」则凌晨会显示错。判据只能是「目标小时 < 当前北京小时」。
+ * 展示口径是**整点基准**，不是实际随机分钟——这是刻意的：实际目标时刻由
+ * schedule.js 按「日期 + 账号 id + 偏移」确定性算出，面板不复制这套哈希，
+ * 避免两处实现漂移。卡片上的 ±偏移输入已标明随机范围，这里的 HH:00
+ * 应理解为「基准时刻」，实际执行会在基准 ± 偏移内（且不早于当天 00:00）。
+ * 「今天/明天」的判据仍按基准小时比较：目标小时 < 当前北京小时才顺延到明天。
  *
  * 依赖只允许是 `state` 与 `beijingMinuteOfDay`（测试会把两者注入沙箱求值），
  * 因此这里不引用任何模块级常量：默认小时 8 与 src/schedule.js 的 DEFAULT_CHECKIN_HOUR 对齐，
@@ -925,7 +979,7 @@ function renderKpis() {
       : (creditReady === 0 ? '尚未查询额度' : `${creditReady} / ${accounts.length} 个已查询`);
   }
 
-  // 4. 下次自动签到（启用账号里「不早于当前小时」的最小整点；今天的窗口全关才顺延到明天）
+  // 4. 下次自动签到的基准整点（实际执行时刻会按账号的随机偏移前后浮动）
   const nextInfo = nextCheckinInfo();
   const hour = nextInfo ? nextInfo.hour : null;
   const nextNode = $('#kpi-next');
@@ -934,7 +988,7 @@ function renderKpis() {
     nextNode.textContent = hour === null ? '—' : fmtHour(hour);
     if (hour !== null && nextInfo.isTomorrow) nextNode.appendChild(el('small', null, '明天'));
   }
-  if (nextSub) nextSub.textContent = hour === null ? '没有启用账号' : '北京时间 · Cron 每小时扫描';
+  if (nextSub) nextSub.textContent = hour === null ? '没有启用账号' : '北京时间 · 基准整点（实际含随机偏移）';
 
   // 页头副标题：能算的拼进去，算不出的整段省略
   const sub = $('#accounts-sub');
@@ -1718,7 +1772,7 @@ function renderLogs() {
   }
   if (state.logs.length === 0) {
     empty.hidden = false;
-    empty.textContent = '还没有执行记录。后台每 15 分钟扫描一次，到账号设定的签到时间才会真正执行；也可以点「立即全部签到」。';
+    empty.textContent = '还没有执行记录。后台每分钟扫描一次，到账号设定的签到时间（含随机偏移）才会真正执行；也可以点「立即全部签到」。';
     return;
   }
   if (rows.length === 0) {

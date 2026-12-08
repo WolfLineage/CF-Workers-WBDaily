@@ -10,7 +10,7 @@
 
 import { isoNow, maskToken } from './util.js';
 import { tokenExpiresAtMs } from './upstream-token.js';
-import { normalizeCheckinHour } from './schedule.js';
+import { normalizeCheckinHour, normalizeCheckinOffset } from './schedule.js';
 
 /**
  * 账号出参脱敏：只给 tokenMasked，**绝不**返回 token 字段。
@@ -37,5 +37,7 @@ export function maskAccount(account) {
     hasRefreshToken: typeof src.refreshToken === 'string' && Boolean(src.refreshToken),
     // 每账号独立的签到小时（北京时间 0~23），缺失时回落默认 8 点
     checkinHour: normalizeCheckinHour(src.checkinHour),
+    // 随机偏移（分钟，0~720），缺失时回落 0（不随机，整点执行）
+    checkinOffset: normalizeCheckinOffset(src.checkinOffset),
   };
 }

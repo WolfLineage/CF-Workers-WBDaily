@@ -70,7 +70,7 @@ async function runCron(kv, scheduledTime, fetchImpl) {
   const original = globalThis.fetch;
   globalThis.fetch = fetchImpl;
   try {
-    await worker.scheduled({ cron: '*/15 * * * *', scheduledTime }, { WB_KV: kv });
+    await worker.scheduled({ cron: '* * * * *', scheduledTime }, { WB_KV: kv });
   } finally {
     globalThis.fetch = original;
   }
