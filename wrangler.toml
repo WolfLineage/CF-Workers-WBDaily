@@ -1,5 +1,5 @@
 # Cloudflare Worker 配置：单 Worker + 静态资源 + 1 个 KV Namespace + 1 条 Cron
-name = "workbuddy"
+name = "cf-workers-wbdaily"
 main = "src/index.js"
 compatibility_date = "2025-06-01"
 keep_vars = true
